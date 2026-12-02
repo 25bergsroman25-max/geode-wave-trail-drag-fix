@@ -41,9 +41,11 @@ class $modify(WTDFPlayerObject, PlayerObject) {
   };
 
   static void onModify(auto& self) {
-    Result res = self.setHookPriorityAfter("PlayerObject::update", "syzzi.click_between_frames");
-    if (!res && res != Err("Mod not found"))
-      log::error("Failed to set hook priority of PlayerObject::update.");
+    if (Loader::get()->isModLoaded("syzzi.click_between_frames")) {
+      if (!self.setHookPriorityAfter("PlayerObject::update", "syzzi.click_between_frames")) {
+        log::error("Failed to set hook priority of PlayerObject::update.");
+      }
+    }
   }
 
   void resetObject() {
@@ -209,127 +211,4 @@ class $modify(WTDFPlayerObject, PlayerObject) {
         else addWaveTrailPoint(currentPosition);
         desiredValue = currentPosition.x;
       }
-      CCPoint intersectionPoint{desiredValue, nextPosition.y};
-      if (m_isSideways) {
-        std::swap(nextPositionNoCollision.x, nextPositionNoCollision.y);
-        std::swap(nextPosition.x, nextPosition.y);
-        std::swap(currentPosition.x, currentPosition.y);
-        std::swap(intersectionPoint.x, intersectionPoint.y);
-      }
-      addWaveTrailPoint(intersectionPoint);
-      m_fields->previousPos = intersectionPoint;
-      m_fields->transitionToCollision = true;
-    } else {
-      if (nextPosition == nextPositionNoCollision) m_fields->transitionToCollision = false;
-      addWaveTrailPoint(currentPosition);
-      m_fields->previousPos = currentPosition;
-    }
 
-  }
-
-  // this will add the requested point to the wave trail, and check if it is (almost) colinear with the last 2 points
-  // if it is, it will remove the last point before adding the requested one, because there is no need to have a
-  // colinear duplicate
-  inline void addWaveTrailPoint(CCPoint point) {
-    unsigned objectCount = static_cast<unsigned>(m_waveTrail->m_pointArray->count());
-    if (objectCount >= 3) {
-      CCPoint point0 = static_cast<PointNode *>(m_waveTrail->m_pointArray->objectAtIndex(objectCount - 2))->m_point;
-      CCPoint point1 = static_cast<PointNode *>(m_waveTrail->m_pointArray->objectAtIndex(objectCount - 1))->m_point;
-      CCPoint point2 = point;
-      CCPoint vector01 = (point1 - point0).normalize();
-      CCPoint vector12 = (point2 - point1).normalize();
-      float cpm = abs(vector12.cross(vector01));
-      if (cpm <= 0.001) m_waveTrail->m_pointArray->removeObjectAtIndex(objectCount - 1);
-    }
-    m_waveTrail->addPoint(point);
-  }
-
-  // spider orb
-  bool pushButton(PlayerButton button) {
-    const int TOGGLE_RING = 1594;
-    const int TELEPORT_RING = 3027;
-    const int SPIDER_RING = 3004;
-    if (!m_isDart || !m_gameLayer || LevelEditorLayer::get()) return PlayerObject::pushButton(button);
-    bool willTriggerSpiderRing = false;
-
-    for (unsigned i = 0; i < m_touchingRings->count(); i++) {
-      RingObject *ring = static_cast<RingObject *>(m_touchingRings->objectAtIndex(i));
-      switch (ring->m_objectID) {
-        // these 2 seem to allow the click to reach the next ring
-        case TOGGLE_RING:  // fallthrough
-          if (ring->m_claimTouch) return PlayerObject::pushButton(button);
-        case TELEPORT_RING:
-          continue;
-        case SPIDER_RING: // fallthrough
-          willTriggerSpiderRing = true; // will trigger unless a toggle ring claims the touch
-        default:
-          if (!willTriggerSpiderRing) return PlayerObject::pushButton(button);
-      }
-    }
-    if (willTriggerSpiderRing) {
-      m_waveTrail->addPoint(m_fields->currentPos);
-      m_fields->previousPos = m_fields->currentPos;
-      m_fields->forceAddSpiderRing = true;
-    }
-    return PlayerObject::pushButton(button);
-  }
-
-  // spider pad
-  void spiderTestJump(bool p0) {
-    if (!m_isDart || !m_gameLayer || LevelEditorLayer::get() || m_fields->justTeleported) return PlayerObject::spiderTestJump(p0);
-    m_waveTrail->addPoint(m_fields->currentPos);
-    m_fields->previousPos = m_fields->currentPos;
-    // this runs on both spider orbs and pads triggering
-    // this only needs to have an effect if a pad was triggered specifically
-    if (!m_fields->forceAddSpiderRing) m_fields->spiderPadTriggered = true;
-    PlayerObject::spiderTestJump(p0);
-  }
-
-  void doReversePlayer(bool state) {
-    m_fields->forceAdd = true;
-    PlayerObject::doReversePlayer(state);
-  }
-
-  void placeStreakPoint() { if (!m_isDart || !m_gameLayer) PlayerObject::placeStreakPoint(); }
-
-  void toggleVisibility(bool state) {
-    bool needsPoint = m_isHidden;
-    PlayerObject::toggleVisibility(state);
-    if (state && m_isDart && needsPoint) m_fields->forceAdd = true;
-  }
-};
-
-class $modify(PlayLayer) {
-  void playEndAnimationToPos(CCPoint pos) {
-    if (m_player1 && m_player1->m_isDart)
-      m_player1->m_waveTrail->addPoint(m_player1->getRealPosition());
-    if (m_player2 && m_player2->m_isDart)
-      m_player2->m_waveTrail->addPoint(m_player2->getRealPosition());
-    PlayLayer::playEndAnimationToPos(pos);
-  }
-};
-
-class $modify(GJBaseGameLayer) {
-  void teleportPlayer(TeleportPortalObject *portal, PlayerObject *player) {
-    GJBaseGameLayer::teleportPlayer(portal, player);
-    // teleport trigger passes the player as null, the original function falls back to player 1
-    // this does mean that the teleport trigger does not let you teleport player 2. lol.
-    // thank you hiimjasmine00 for identifying the case where player can be null
-    if (!player) player = m_player1;
-    if (LevelEditorLayer::get() || !player->m_isDart) return;
-    static_cast<WTDFPlayerObject *>(player)->m_fields->previousPos = player->getRealPosition();
-    static_cast<WTDFPlayerObject *>(player)->m_fields->justTeleported = true;
-  }
-
-
-  void toggleDualMode(GameObject* portal, bool state, PlayerObject* playerTouchingPortal, bool p4) {
-    if (!state && playerTouchingPortal == m_player2) {
-      // player 2 will become player 1 after the original executes, so copy the fields from player 2 and add them to player 1 afterward
-      WTDFPlayerObject::Fields fieldsBackup = *static_cast<WTDFPlayerObject *>(m_player2)->m_fields.operator->();
-      GJBaseGameLayer::toggleDualMode(portal, state, playerTouchingPortal, p4);
-      *static_cast<WTDFPlayerObject *>(m_player1)->m_fields.operator->() = fieldsBackup;
-    } else {
-      GJBaseGameLayer::toggleDualMode(portal, state, playerTouchingPortal, p4);
-    }
-  }
-};

@@ -5,21 +5,12 @@
 
 using namespace geode::prelude;
 
-
 class $modify(WTDFPlayerObject, PlayerObject) {
 
   struct Fields {
-
-    // why is there so much state to keep track of
-    // this used to be so simple
     bool gotHereFromUpdate = false;
-
-    // a point would not have been otherwise added, but force it to be added
     bool forceAdd = true;
-
-    // the pad has the same effect as the ring, except it has to be done 1 update later
     bool spiderPadTriggered = false;
-    // the points that these 2 add are different from standard forceAdd, and they take precedence over it
     bool forceAddSpiderPad = false;
     bool forceAddSpiderRing = false;
 
@@ -31,12 +22,7 @@ class $modify(WTDFPlayerObject, PlayerObject) {
     CCPoint currentPos{-12, -12};
     CCPoint nextPosNoCollision{-12, -12};
 
-    // slopes aren't stored in m_collidedObject for some reason
     GameObject* collidedSlope = nullptr;
-
-    // Click Between Frames messes with the delta factor when collision checking
-    // so we fetch it from PlayerObject::update and use that inside
-    // PlayerObject::postCollision instead of the one passed to it
     float deltaFactor = 0;
   };
 
@@ -70,10 +56,6 @@ class $modify(WTDFPlayerObject, PlayerObject) {
     m_fields->deltaFactor = deltaFactor;
   }
 
-  // hook updateRotation instead of postCollision; updateRotation happens after postCollision, so postCollision is done at that point.
-  // this fixes the issue of postCollision not being called if the player is noclipping, thus preventing the wave trail from updating
-  // at all
-  // thank you to syzzi for discovering how to fix this
   void updateRotation(float p0) {
     PlayerObject::updateRotation(p0);
 
@@ -82,9 +64,6 @@ class $modify(WTDFPlayerObject, PlayerObject) {
 
     if (!m_isDart || m_isHidden) {
       m_fields->previousPos = m_fields->currentPos;
-      // reset all of this other state to fix weird issues like saving a value of justTeleported, transitioning
-      // into a non-wave gamemode, and then transitioning into a wave gamemode upon teleportation again,
-      // causing the portals to be connected because the state was erroneously saved
       m_fields->justTeleported = false;
       m_fields->teleportedPreviouslySpiderRing = false;
       m_fields->forceAddSpiderRing = false;
@@ -100,14 +79,9 @@ class $modify(WTDFPlayerObject, PlayerObject) {
     CCPoint nextPosition = getRealPosition();
 
     if (m_wasTeleported && !m_fields->justTeleported) {
-      // for some reason, GJBaseGameLayer::teleportPlayer does not get called if the player gets teleported with a teleport portal
-      // on the first update, so i can't really get the portal's position through it, so this should be fine
       addWaveTrailPoint(nextPosition);
       return;
     } else if (m_fields->justTeleported) {
-      // if we just teleported, we set a streak point to the portal's position and save its location
-      // we need to place a new point if we are clicking a spider orb and teleporting at the same time
-      // as well
       m_fields->justTeleported = false;
       m_fields->teleportedPreviouslySpiderRing = m_fields->forceAddSpiderRing;
       m_fields->forceAddSpiderRing = false;
@@ -128,7 +102,6 @@ class $modify(WTDFPlayerObject, PlayerObject) {
       m_fields->previousPos = currentPosition;
       return;
     } else if (m_fields->forceAddSpiderRing || m_fields->forceAddSpiderPad) {
-      // spider orbs and pads require special care so the line looks straight
       m_fields->forceAddSpiderRing = false;
       m_fields->forceAddSpiderPad = false;
       m_fields->forceAdd = false;
@@ -146,39 +119,14 @@ class $modify(WTDFPlayerObject, PlayerObject) {
       return;
     }
 
-
     cocos2d::CCPoint currentVector = (nextPosition - currentPosition).normalize();
     cocos2d::CCPoint previousVector = (currentPosition - previousPosition).normalize();
     float crossProductMagnitude = abs(currentVector.cross(previousVector));
-
-    // make the error margin inversely proportional to the delta factor
-    // if 2 updates are extremely close together calculating the angle between them may lead to inaccuracies
     float errorMargin = 0.004/m_fields->deltaFactor;
 
-    // save the current point as prevPoint only if it is placed as a streak point
-    // this makes it so that even smooth paths where
-    // any 3 consecutive points may look like a straight line
-    // still get marked for new point addition, because
-    // we are no longer checking for 3 consecutive points
-    // this accounts for the wave going in very changing smooth curves
-    // but one issue is that the cumulative error eventually gets large enough
-    // that a point is placed even when moving in a constant direction
-    // i don't think that can be recreated unless you use the zoom trigger to
-    // zoom the game out up to a point where you can't even notice that extra point anymore though
-    // basically, this trades off accounting for one type of cumulative error
-    // (slowly moving smooth transitions not being detected as actually changing moving)
-    // over another (the an unchanged direction being detected as a change in direction over a long period of time)
     if (crossProductMagnitude <= errorMargin) return;
 
     if (nextPosition != nextPositionNoCollision && !m_fields->transitionToCollision) {
-
-      // if the player is supposed to land on a block between 2 updates, this calculates
-      // where the player would have landed, and adds that as a point rather than the current position.
-      // this algorithm is technically incorrect on slopes, but it works well enough.
-      // trying to make it correct on slopes causes more problems than it solves.
-      // see the unfinished 'slope' branch if you want to see my attempt at it,
-      // where i ended up giving up
-
       float objectBoundMin = std::numeric_limits<float>::lowest();
       float objectBoundMax = std::numeric_limits<float>::max();
       float hitboxSizeProbably = getObjectRect().size.width;
@@ -187,7 +135,6 @@ class $modify(WTDFPlayerObject, PlayerObject) {
         objectBoundMin = object->getObjectRect().getMinX();
         objectBoundMax = object->getObjectRect().getMaxX();
       }
-
       if (m_isSideways) {
         if (object) {
           objectBoundMin = object->getObjectRect().getMinY();
@@ -199,16 +146,124 @@ class $modify(WTDFPlayerObject, PlayerObject) {
       }
       float intercept = (nextPositionNoCollision.y - currentPosition.y)/(nextPositionNoCollision.x - currentPosition.x);
       float desiredValue = (nextPosition.y - currentPosition.y + intercept * currentPosition.x)/intercept;
-      // this happens if the player snapped to an object
       if (
         (desiredValue < currentPosition.x && !m_isGoingLeft) ||
         (desiredValue > currentPosition.x && m_isGoingLeft) ||
         (currentPosition.x + hitboxSizeProbably/2 < objectBoundMin && !m_isGoingLeft) ||
         (currentPosition.x - hitboxSizeProbably/2 > objectBoundMax && m_isGoingLeft)
       ) {
-        // draw a vertical if the player snapped
         if (m_isSideways) addWaveTrailPoint({currentPosition.y, currentPosition.x});
         else addWaveTrailPoint(currentPosition);
         desiredValue = currentPosition.x;
       }
+      CCPoint intersectionPoint{desiredValue, nextPosition.y};
+      if (m_isSideways) {
+        std::swap(nextPositionNoCollision.x, nextPositionNoCollision.y);
+        std::swap(nextPosition.x, nextPosition.y);
+        std::swap(currentPosition.x, currentPosition.y);
+        std::swap(intersectionPoint.x, intersectionPoint.y);
+      }
+      addWaveTrailPoint(intersectionPoint);
+      m_fields->previousPos = intersectionPoint;
+      m_fields->transitionToCollision = true;
+    } else {
+      if (nextPosition == nextPositionNoCollision) m_fields->transitionToCollision = false;
+      addWaveTrailPoint(currentPosition);
+      m_fields->previousPos = currentPosition;
+    }
+  }
+
+  inline void addWaveTrailPoint(CCPoint point) {
+    unsigned objectCount = static_cast<unsigned>(m_waveTrail->m_pointArray->count());
+    if (objectCount >= 3) {
+      CCPoint point0 = static_cast<PointNode *>(m_waveTrail->m_pointArray->objectAtIndex(objectCount - 2))->m_point;
+      CCPoint point1 = static_cast<PointNode *>(m_waveTrail->m_pointArray->objectAtIndex(objectCount - 1))->m_point;
+      CCPoint point2 = point;
+      CCPoint vector01 = (point1 - point0).normalize();
+      CCPoint vector12 = (point2 - point1).normalize();
+      float cpm = abs(vector12.cross(vector01));
+      if (cpm <= 0.001) m_waveTrail->m_pointArray->removeObjectAtIndex(objectCount - 1);
+    }
+    m_waveTrail->addPoint(point);
+  }
+
+  bool pushButton(PlayerButton button) {
+    const int TOGGLE_RING = 1594;
+    const int TELEPORT_RING = 3027;
+    const int SPIDER_RING = 3004;
+    if (!m_isDart || !m_gameLayer || LevelEditorLayer::get()) return PlayerObject::pushButton(button);
+    bool willTriggerSpiderRing = false;
+
+    for (unsigned i = 0; i < m_touchingRings->count(); i++) {
+      RingObject *ring = static_cast<RingObject *>(m_touchingRings->objectAtIndex(i));
+      switch (ring->m_objectID) {
+        case TOGGLE_RING:
+          if (ring->m_claimTouch) return PlayerObject::pushButton(button);
+        case TELEPORT_RING:
+          continue;
+        case SPIDER_RING:
+          willTriggerSpiderRing = true;
+        default:
+          if (!willTriggerSpiderRing) return PlayerObject::pushButton(button);
+      }
+    }
+    if (willTriggerSpiderRing) {
+      m_waveTrail->addPoint(m_fields->currentPos);
+      m_fields->previousPos = m_fields->currentPos;
+      m_fields->forceAddSpiderRing = true;
+    }
+    return PlayerObject::pushButton(button);
+  }
+
+  void spiderTestJump(bool p0) {
+    if (!m_isDart || !m_gameLayer || LevelEditorLayer::get() || m_fields->justTeleported) return PlayerObject::spiderTestJump(p0);
+    m_waveTrail->addPoint(m_fields->currentPos);
+    m_fields->previousPos = m_fields->currentPos;
+    if (!m_fields->forceAddSpiderRing) m_fields->spiderPadTriggered = true;
+    PlayerObject::spiderTestJump(p0);
+  }
+
+  void doReversePlayer(bool state) {
+    m_fields->forceAdd = true;
+    PlayerObject::doReversePlayer(state);
+  }
+
+  void placeStreakPoint() { if (!m_isDart || !m_gameLayer) PlayerObject::placeStreakPoint(); }
+
+  void toggleVisibility(bool state) {
+    bool needsPoint = m_isHidden;
+    PlayerObject::toggleVisibility(state);
+    if (state && m_isDart && needsPoint) m_fields->forceAdd = true;
+  }
+};
+
+class $modify(PlayLayer) {
+  void playEndAnimationToPos(CCPoint pos) {
+    if (m_player1 && m_player1->m_isDart)
+      m_player1->m_waveTrail->addPoint(m_player1->getRealPosition());
+    if (m_player2 && m_player2->m_isDart)
+      m_player2->m_waveTrail->addPoint(m_player2->getRealPosition());
+    PlayLayer::playEndAnimationToPos(pos);
+  }
+};
+
+class $modify(GJBaseGameLayer) {
+  void teleportPlayer(TeleportPortalObject *portal, PlayerObject *player) {
+    GJBaseGameLayer::teleportPlayer(portal, player);
+    if (!player) player = m_player1;
+    if (LevelEditorLayer::get() || !player->m_isDart) return;
+    static_cast<WTDFPlayerObject *>(player)->m_fields->previousPos = player->getRealPosition();
+    static_cast<WTDFPlayerObject *>(player)->m_fields->justTeleported = true;
+  }
+
+  void toggleDualMode(GameObject* portal, bool state, PlayerObject* playerTouchingPortal, bool p4) {
+    if (!state && playerTouchingPortal == m_player2) {
+      WTDFPlayerObject::Fields fieldsBackup = *static_cast<WTDFPlayerObject *>(m_player2)->m_fields.operator->();
+      GJBaseGameLayer::toggleDualMode(portal, state, playerTouchingPortal, p4);
+      *static_cast<WTDFPlayerObject *>(m_player1)->m_fields.operator->() = fieldsBackup;
+    } else {
+      GJBaseGameLayer::toggleDualMode(portal, state, playerTouchingPortal, p4);
+    }
+  }
+};
 
